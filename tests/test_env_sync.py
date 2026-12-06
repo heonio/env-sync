@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import env_sync
 from env_sync import EnvSyncError
+from env_sync import core as env_sync_core
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -37,7 +38,7 @@ class TestEnvSync(unittest.TestCase):
                 "# DISCORD_BOT_TOKEN=\n"
                 "TIMEZONE=Asia/Seoul\n"
             )
-            with open(ex, "w", encoding="utf-8") as fh:
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
                 fh.write(content)
 
             res = env_sync.sync_env_files(ex, tg)
@@ -51,7 +52,7 @@ class TestEnvSync(unittest.TestCase):
             self.assertEqual(res.added, ["DEFAULT_CHANNEL", "TIMEZONE"])
             self.assertEqual(res.commented_added, ["DISCORD_BOT_TOKEN"])
 
-            with open(tg, "r", encoding="utf-8") as fh:
+            with open(tg, "r", encoding="utf-8", newline="") as fh:
                 self.assertEqual(fh.read(), content)
             if os.name == "posix":
                 self.assertEqual(stat.S_IMODE(os.stat(tg).st_mode), 0o600)
@@ -225,37 +226,56 @@ class TestEnvSync(unittest.TestCase):
             self.assertEqual(res_full2.status, "up_to_date")
             self.assertFalse(res_full2.changed)
 
-    def test_backup_options_permissions_and_symlink_target(self) -> None:
+    def test_backup_options_and_permissions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = os.path.join(tmp, ".env.example")
+            tg = os.path.join(tmp, ".env")
+            custom_bak = os.path.join(tmp, "backups", "env.backup")
+
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
+                fh.write("A=1\nB=2\n")
+            with open(tg, "w", encoding="utf-8", newline="") as fh:
+                fh.write("A=user\n")
+            if os.name == "posix":
+                os.chmod(tg, 0o644)
+
+            res_nobak = env_sync.sync_env_files(ex, tg, backup=False)
+            self.assertEqual(res_nobak.status, "synced")
+            self.assertIsNone(res_nobak.backup_path)
+            self.assertFalse(os.path.exists(tg + ".bak"))
+            if os.name == "posix":
+                self.assertTrue(any("chmod 600" in w for w in res_nobak.warnings))
+                self.assertEqual(stat.S_IMODE(os.stat(tg).st_mode), 0o644)
+
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
+                fh.write("A=1\nB=2\nC=3\n")
+            res_bak = env_sync.sync_env_files(
+                ex, tg, backup=True, backup_path_override=custom_bak
+            )
+            self.assertEqual(res_bak.backup_path, custom_bak)
+            self.assertTrue(os.path.isfile(custom_bak))
+            with open(custom_bak, "r", encoding="utf-8", newline="") as fh:
+                self.assertEqual(fh.read(), "A=user\nB=2\n")
+
+    def test_symlink_target_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ex = os.path.join(tmp, ".env.example")
             real_tg = os.path.join(tmp, "real.env")
             link_tg = os.path.join(tmp, ".env")
-            custom_bak = os.path.join(tmp, "backups", "env.backup")
 
-            with open(ex, "w", encoding="utf-8") as fh:
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
                 fh.write("A=1\nB=2\n")
-            with open(real_tg, "w", encoding="utf-8") as fh:
+            with open(real_tg, "w", encoding="utf-8", newline="") as fh:
                 fh.write("A=user\n")
-            os.chmod(real_tg, 0o644)
-            os.symlink(real_tg, link_tg)
+            try:
+                os.symlink(real_tg, link_tg)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"symlink creation not permitted on this platform: {exc}")
 
-            res_nobak = env_sync.sync_env_files(ex, link_tg, backup=False)
-            self.assertEqual(res_nobak.status, "synced")
-            self.assertIsNone(res_nobak.backup_path)
-            self.assertFalse(os.path.exists(link_tg + ".bak"))
+            res = env_sync.sync_env_files(ex, link_tg, backup=False)
+            self.assertEqual(res.status, "synced")
             self.assertTrue(os.path.islink(link_tg))
-            self.assertTrue(any("chmod 600" in w for w in res_nobak.warnings))
-            if os.name == "posix":
-                self.assertEqual(stat.S_IMODE(os.stat(real_tg).st_mode), 0o644)
-
-            with open(ex, "w", encoding="utf-8") as fh:
-                fh.write("A=1\nB=2\nC=3\n")
-            res_bak = env_sync.sync_env_files(
-                ex, link_tg, backup=True, backup_path_override=custom_bak
-            )
-            self.assertEqual(res_bak.backup_path, custom_bak)
-            self.assertTrue(os.path.isfile(custom_bak))
-            with open(custom_bak, "r", encoding="utf-8") as fh:
+            with open(real_tg, "r", encoding="utf-8", newline="") as fh:
                 self.assertEqual(fh.read(), "A=user\nB=2\n")
 
     def test_dry_run_check_and_error_handling(self) -> None:
@@ -371,6 +391,75 @@ class TestEnvSync(unittest.TestCase):
             )
             self.assertEqual(proc_mod.returncode, 0, msg=proc_mod.stderr)
             self.assertEqual(json.loads(proc_mod.stdout)["status"], "up_to_date")
+
+    def test_crlf_line_endings_same_path_and_windows_replace_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ex = os.path.join(tmp, ".env.example")
+            tg = os.path.join(tmp, ".env")
+
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
+                fh.write("KEEP=1\r\nADD_KEY=hello\r\n")
+            with open(tg, "w", encoding="utf-8", newline="") as fh:
+                fh.write("KEEP=custom\r\nEXTRA=extra\r\n")
+
+            res_t = env_sync.sync_env_files(ex, tg, mode="template", backup=False)
+            self.assertEqual(res_t.status, "synced")
+            with open(tg, "r", encoding="utf-8", newline="") as fh:
+                content_t = fh.read()
+            self.assertEqual(
+                content_t,
+                "KEEP=custom\r\n"
+                "ADD_KEY=hello\r\n"
+                "\r\n"
+                f"{env_sync.PRESERVED_SECTION_HEADER}\r\n"
+                "EXTRA=extra\r\n",
+            )
+            res_t2 = env_sync.sync_env_files(ex, tg, mode="template", backup=False)
+            self.assertEqual(res_t2.status, "up_to_date")
+            self.assertFalse(res_t2.changed)
+
+            # Append mode also preserves CRLF and is idempotent
+            with open(ex, "w", encoding="utf-8", newline="") as fh:
+                fh.write("KEEP=1\r\nADD_KEY=hello\r\nAPPEND_NEW=win\r\n")
+            res_a = env_sync.sync_env_files(ex, tg, mode="append", backup=False)
+            self.assertEqual(res_a.status, "synced")
+            with open(tg, "r", encoding="utf-8", newline="") as fh:
+                content_a = fh.read()
+            self.assertIn(f"{env_sync.APPEND_SECTION_HEADER}\r\nAPPEND_NEW=win\r\n", content_a)
+            res_a2 = env_sync.sync_env_files(ex, tg, mode="append", backup=False)
+            self.assertEqual(res_a2.status, "up_to_date")
+
+            # _is_same_path detects identical file & simulated case-insensitive matches
+            self.assertTrue(env_sync_core._is_same_path(ex, ex))
+            with patch("os.path.exists", return_value=False), patch(
+                "os.path.realpath", side_effect=lambda p: p
+            ), patch("os.path.normcase", side_effect=lambda p: p.lower()):
+                self.assertTrue(
+                    env_sync_core._is_same_path("C:\\Repo\\.ENV", "c:\\repo\\.env")
+                )
+
+            # Simulated Windows os.replace PermissionError retry succeeds cleanly
+            real_replace = os.replace
+            calls = {"n": 0}
+
+            def flaky_replace(src: str, dst: str) -> None:
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    raise PermissionError("sharing violation")
+                real_replace(src, dst)
+
+            out_file = os.path.join(tmp, "retry.env")
+            with patch("env_sync.core.os.name", "nt"), patch(
+                "env_sync.core.os.replace", side_effect=flaky_replace
+            ), patch("env_sync.core.time.sleep") as mock_sleep:
+                env_sync_core._atomic_write(out_file, "OK=1\r\n")
+
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(mock_sleep.call_count, 2)
+            with open(out_file, "r", encoding="utf-8", newline="") as fh:
+                self.assertEqual(fh.read(), "OK=1\r\n")
+            leftovers = [f for f in os.listdir(tmp) if f.startswith(".env-sync-")]
+            self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":

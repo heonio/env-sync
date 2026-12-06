@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Install or uninstall the `env-sync` CLI symlink into ~/.local/bin.
+# Works on macOS and Ubuntu / Linux.
 #
 #   ./install.sh              symlink bin/env-sync into ~/.local/bin/env-sync
 #   ./install.sh --dry-run    show what would happen without modifying files
@@ -15,7 +16,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run)   DRY=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
-    -h|--help)   sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help)   sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *)           echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -49,6 +50,20 @@ unlink_ours() {
   fi
 }
 
+suggest_rc() {
+  case "${SHELL:-}" in
+    */zsh)  printf '%s' "~/.zshrc" ;;
+    */bash)
+      if [[ -f "$HOME/.bashrc" ]]; then
+        printf '%s' "~/.bashrc"
+      else
+        printf '%s' "~/.profile"
+      fi
+      ;;
+    *) printf '%s' "~/.profile" ;;
+  esac
+}
+
 note "cli:"
 if [[ $UNINSTALL -eq 1 ]]; then
   unlink_ours "$HOME/.local/bin/env-sync"
@@ -56,6 +71,14 @@ else
   link "$REPO/bin/env-sync" "$HOME/.local/bin/env-sync"
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
-    *) note "  note: ~/.local/bin is not on PATH - add it to ~/.zshrc" ;;
+    *)
+      rc_file="$(suggest_rc)"
+      note "  note: ~/.local/bin is not on PATH - add to ${rc_file}: export PATH=\"\$HOME/.local/bin:\$PATH\""
+      ;;
   esac
+  if ! command -v python3 >/dev/null 2>&1; then
+    note "  note: python3 not found - install Python 3.9+ (Ubuntu: sudo apt install python3 | macOS: brew install python)"
+  elif ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >/dev/null 2>&1; then
+    note "  note: Python 3.9+ is required (found older python3)"
+  fi
 fi

@@ -7,6 +7,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -497,6 +498,18 @@ def render_synced_env(
     return newline.join(out_lines) + newline, meta
 
 
+def _is_same_path(p1: str, p2: str) -> bool:
+    """Return True if two paths point to the same location (case/link aware)."""
+    if os.path.exists(p1) and os.path.exists(p2):
+        try:
+            return os.path.samefile(p1, p2)
+        except OSError:
+            pass
+    return os.path.normcase(os.path.realpath(p1)) == os.path.normcase(
+        os.path.realpath(p2)
+    )
+
+
 def _atomic_write(path: str, content: str, mode: int = 0o600) -> None:
     """Atomically write UTF-8 content to `path` with restricted permissions."""
     abs_path = os.path.abspath(path)
@@ -510,7 +523,15 @@ def _atomic_write(path: str, content: str, mode: int = 0o600) -> None:
             os.fsync(fh.fileno())
         if os.name == "posix":
             os.chmod(tmp_path, mode)
-        os.replace(tmp_path, abs_path)
+        attempts = 4 if os.name == "nt" else 1
+        for attempt in range(attempts):
+            try:
+                os.replace(tmp_path, abs_path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt >= attempts - 1:
+                    raise
+                time.sleep(0.05)
     except Exception:
         try:
             if os.path.exists(tmp_path):
@@ -563,7 +584,7 @@ def sync_env_files(
     if os.path.isdir(tg_exp):
         raise EnvSyncError(f"target path is a directory: {tg_exp}")
 
-    if os.path.realpath(ex_exp) == os.path.realpath(tg_exp):
+    if _is_same_path(ex_exp, tg_exp):
         raise EnvSyncError(
             f"example and target resolve to the same file: {os.path.realpath(tg_exp)}"
         )
@@ -852,8 +873,22 @@ def build_parser() -> argparse.ArgumentParser:
 build_standalone_parser = build_parser
 
 
+def _configure_utf8_stdio() -> None:
+    """Ensure UTF-8 stdout/stderr on non-UTF-8 Windows consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        if not hasattr(stream, "reconfigure"):
+            continue
+        enc = (getattr(stream, "encoding", "") or "").lower().replace("_", "-")
+        if enc != "utf-8":
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entrypoint for the standalone `env-sync` CLI."""
+    _configure_utf8_stdio()
     args = build_parser().parse_args(argv)
     json_mode = bool(args.json)
     try:

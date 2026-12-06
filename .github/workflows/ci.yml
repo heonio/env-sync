@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Compile and run unit tests
+        run: |
+          python -m py_compile bin/env-sync env_sync/core.py env_sync/__init__.py env_sync/__main__.py tests/test_env_sync.py
+          python -m unittest discover -s tests -v
+          python -m env_sync --version
+
+      - name: Verify Unix scripts and pip install
+        if: runner.os != 'Windows'
+        run: |
+          bash -n install.sh
+          ./bin/env-sync --version
+          python -m venv .venv
+          .venv/bin/pip install .
+          .venv/bin/env-sync --version
+
+      - name: Verify Windows wrapper and pip install
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          bin\env-sync.cmd --version
+          python -m venv .venv
+          .venv\Scripts\pip install .
+          .venv\Scripts\env-sync --version
